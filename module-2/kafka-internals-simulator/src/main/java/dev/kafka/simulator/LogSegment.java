@@ -2,7 +2,10 @@ package dev.kafka.simulator;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
 
 public class LogSegment {
 
@@ -13,6 +16,11 @@ public class LogSegment {
             SimRecord record,
             int bytePosition,
             int sizeBytes,
+            long timestampMs) {
+    }
+
+    record TimedRecord(
+            SimRecord record,
             long timestampMs) {
     }
 
@@ -67,8 +75,18 @@ public class LogSegment {
                             .toList();
     }
 
+    List<TimedRecord> timedRecords() {
+        // Преобразовать StoredRecord в TimedRecord.
+        // Вернуть неизменяемый список.
+        return storedRecords
+                .stream()
+                .map(storedRec -> new TimedRecord(storedRec.record(), storedRec.timestampMs()))
+                .toList();
+    }
+
     private int simulatedSizeBytes(SimRecord record) {
-        return HEADER_BYTES + record.eventType().getBytes(StandardCharsets.UTF_8).length;
+        return HEADER_BYTES + (record.isTombstone() ?
+                               0 : record.eventType().getBytes(StandardCharsets.UTF_8).length);
     }
 
     void append(SimRecord record) {
@@ -116,13 +134,13 @@ public class LogSegment {
     private void validateRecord(SimRecord record) {
         // Проверить:
         // - record не null
-        // - eventType не null и не пустой
+        // - eventType не пустой
         // - offset >= baseOffset
         // - offsets возрастают строго по порядку
         if (record == null) {
             throw new IllegalArgumentException("record cannot be null");
         }
-        if (record.eventType() == null || record.eventType().isEmpty()) {
+        if (record.eventType() != null && record.eventType().isEmpty()) {
             throw new IllegalArgumentException("record.eventType cannot be empty");
         }
         if (record.offset() < baseOffset) {
@@ -208,5 +226,40 @@ public class LogSegment {
         }
 
         return storedRecords.getLast().record().offset();
+    }
+
+    LogSegment  copyKeeping(Predicate<TimedRecord> keep) {
+        // 1. Проверить keep != null.
+        //
+        if (keep == null) {
+            throw new IllegalArgumentException("keep cannot be null");
+        }
+        // 2. Создать новый LogSegment:
+        //    - тот же baseOffset;
+        //    - тот же indexIntervalBytes.
+        //
+        LogSegment copy = new LogSegment(baseOffset, indexIntervalBytes);
+        // 3. Последовательно обойти storedRecords.
+        //
+        // 4. Для каждой записи создать TimedRecord.
+        //
+        // 5. Если keep.test(timedRecord) == true:
+        //    добавить исходный SimRecord и исходный
+        //    timestamp в новый сегмент.
+        //
+        // 6. Использовать существующий append().
+        //
+        // 7. Старый сегмент не изменять.
+        //
+        // 8. Вернуть новый сегмент.
+        storedRecords.stream()
+                .filter(storedRec -> {
+                    TimedRecord tr = new TimedRecord(storedRec.record(), storedRec.timestampMs());
+                    return keep.test(tr);
+                })
+                .forEach(storedRec -> copy.append(storedRec.record(), storedRec.timestampMs()));
+
+
+        return copy;
     }
 }

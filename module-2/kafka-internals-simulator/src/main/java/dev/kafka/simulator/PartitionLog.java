@@ -1,7 +1,9 @@
 package dev.kafka.simulator;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class PartitionLog {
 
@@ -46,31 +48,7 @@ public class PartitionLog {
         if (eventType == null || eventType.isEmpty()) {
             throw new IllegalArgumentException("evenType cannot be null or empty");
         }
-        if (timestampMs < 0) {
-            throw new IllegalArgumentException("timestampMs cannot be < 0");
-        }
-
-        // Получить активный сегмент.
-        LogSegment active = segments.getLast();
-        // Если активный сегмент заполнен,
-        // создать новый с baseOffset = nextOffset.
-        if (active.size() == segmentCapacity) {
-            active = new LogSegment(nextOffset, indexIntervalBytes);
-            segments.add(active);
-        }
-
-        // Создать SimRecord с:
-        // partition = partitionId
-        // offset = nextOffset
-        // orderId = orderId
-        // eventType = eventType
-        SimRecord record = new SimRecord(partitionId, nextOffset, orderId, eventType);
-        // Добавить запись в активный сегмент.
-        active.append(record, timestampMs);
-        // Увеличить nextOffset.
-        nextOffset++;
-        // Вернуть созданную запись.
-        return record;
+        return appendInternal(orderId, eventType, timestampMs);
     }
 
     public List<SimRecord> readFrom(long offset, int maxRecords) {
@@ -208,6 +186,124 @@ public class PartitionLog {
             }
         }
         return new ReadResult(records, scanned);
+    }
+
+    public SimRecord appendTombstoneAt(
+            long orderId,
+            long timestampMs) {
+        return appendInternal(orderId, null, timestampMs);
+    }
+
+    public SimRecord appendTombstone(long orderId) {
+        return appendTombstoneAt(orderId, System.currentTimeMillis());
+    }
+
+    private SimRecord appendInternal(long orderId, String eventType, long timestampMs) {
+        // Перенести существующую логику appendAt().
+        //
+        // - проверить timestamp до ротации;
+        // - найти активный сегмент;
+        // - при необходимости создать новый;
+        // - создать SimRecord;
+        // - добавить запись с timestamp;
+        // - увеличить nextOffset;
+        // - вернуть SimRecord.
+        //
+        // Желательно добавлять новый сегмент в segments
+        // только после успешного append в него.
+        if (timestampMs < 0) {
+            throw new IllegalArgumentException("timestampMs cannot be < 0");
+        }
+
+        // Получить активный сегмент.
+        LogSegment active = segments.getLast();
+        // Если активный сегмент заполнен,
+        // создать новый с baseOffset = nextOffset.
+        if (active.size() == segmentCapacity) {
+            active = new LogSegment(nextOffset, indexIntervalBytes);
+            segments.add(active);
+        }
+
+        // Создать SimRecord с:
+        // partition = partitionId
+        // offset = nextOffset
+        // orderId = orderId
+        // eventType = eventType
+        SimRecord record = new SimRecord(partitionId, nextOffset, orderId, eventType);
+        // Добавить запись в активный сегмент.
+        active.append(record, timestampMs);
+        // Увеличить nextOffset.
+        nextOffset++;
+        // Вернуть созданную запись.
+        return record;
+    }
+
+    public int compactClosedSegments(long nowMs, long deleteRetentionMs) {
+        // 1. Проверить:
+        //    nowMs >= 0;
+        //    deleteRetentionMs >= 0.
+        //
+        if (nowMs < 0) {
+            throw new IllegalArgumentException("nowMs cannot be < 0");
+        }
+        if (deleteRetentionMs < 0) {
+            throw new IllegalArgumentException("deleteRetentionMs cannot be < 0");
+        }
+        // 2. Построить Map:
+        //    orderId -> максимальный offset.
+        //
+        //    Учитывать все существующие записи,
+        //    включая Tombstones и активный сегмент.
+        //
+        Map<Long, Long> compactedOffsets = new HashMap<>();
+        for (LogSegment segment : segments) {
+            for (SimRecord record : segment.records()) {
+                compactedOffsets.put(record.orderId(), record.offset());
+            }
+        }
+        // 3. Для каждого закрытого сегмента
+        //    создать очищенную копию через copyKeeping().
+        //
+        //    Сохранять запись, если:
+        //      - она является последней версией ключа;
+        //      - и это обычная запись либо
+        //        ещё не истёк срок её Tombstone.
+        //
+        int segmentsTotal = segments.size();
+        List<LogSegment> cleanedSegments = new ArrayList<>();
+        int deletedRecords = 0;
+        for (int i = 0; i < segmentsTotal - 1; i++) {
+            LogSegment closedSegment = segments.get(i);
+            LogSegment compactedSegment = closedSegment.copyKeeping(timedRec -> {
+                SimRecord record = timedRec.record();
+                Long actualOffset = compactedOffsets.get(record.orderId());
+                return actualOffset != null
+                        && actualOffset.equals(record.offset())
+                        && (!record.isTombstone() || nowMs - timedRec.timestampMs() < deleteRetentionMs);
+
+            });
+            cleanedSegments.add(compactedSegment);
+            deletedRecords += closedSegment.size() - compactedSegment.size();
+        }
+        // 4. Активный сегмент не переписывать.
+        //
+        // 5. После успешного построения всех копий
+        //    заменить старые закрытые сегменты.
+        //
+        // 6. Сохранить пустые закрытые сегменты.
+        //
+        // 7. НЕ изменять:
+        //    - nextOffset;
+        //    - logStartOffset;
+        //    - baseOffset сегментов.
+        //
+        // 8. Вернуть количество удалённых ЗАПИСЕЙ,
+        //    а не количество переписанных сегментов.
+
+        for (int i = 0; i < cleanedSegments.size(); i++) {
+            segments.set(i, cleanedSegments.get(i));
+        }
+        return deletedRecords;
     }
 
     public long nextOffset() {

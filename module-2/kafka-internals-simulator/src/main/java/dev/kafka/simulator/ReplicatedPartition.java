@@ -45,10 +45,33 @@ public class ReplicatedPartition {
         return record;
     }
 
+    public SimRecord appendForAcksAllAt(
+            long orderId,
+            String eventType,
+            long timestampMs) {
+        if (!replicaState.hasMinIsr()) {
+            throw new IllegalStateException("ISR less than minInSyncReplicas value");
+        }
+        SimRecord record = leaderLog.appendAt(orderId, eventType, timestampMs);
+        replicaState.onLeaderAppend(leaderLog.nextOffset());
+        return record;
+
+    }
+
+    public SimRecord appendTombstoneForAcksAllAt(
+            long orderId,
+            long timestampMs) {
+        if (!replicaState.hasMinIsr()) {
+            throw new IllegalStateException("ISR less than minInSyncReplicas value");
+        }
+        SimRecord record = leaderLog.appendTombstoneAt(orderId, timestampMs);
+        replicaState.onLeaderAppend(leaderLog.nextOffset());
+        return record;
+    }
+
     public void replicateTo(
             String followerId,
-            long targetLeo
-                           ) {
+            long targetLeo) {
         // Делегировать в ReplicaState.
         replicaState.replicateTo(followerId, targetLeo);
     }
@@ -76,6 +99,10 @@ public class ReplicatedPartition {
             return false;
         }
 
+        if (record.offset() < leaderLog.logStartOffset()) {
+            return false;
+        }
+
         if (record.partition() != leaderLog.getPartitionId()) {
             return false;
         }
@@ -88,8 +115,7 @@ public class ReplicatedPartition {
 
         List<SimRecord> found = leaderLog.readFrom(record.offset(), 1);
 
-        return !found.isEmpty()
-                && found.getFirst().equals(record);
+        return !found.isEmpty() && found.getFirst().equals(record);
     }
 
     public List<SimRecord> readVisible(long offset, int maxRecords) {
@@ -111,6 +137,50 @@ public class ReplicatedPartition {
         return records.stream()
                       .filter(rec -> rec.offset() < replicaState.highWatermark())
                       .toList();
+    }
+
+    public int compactClosedSegments(
+            long nowMs,
+            long deleteRetentionMs
+                                    ) {
+        requireFullyReplicatedLog();
+
+        return leaderLog.compactClosedSegments(
+                nowMs,
+                deleteRetentionMs
+                                              );
+    }
+
+    public int deleteExpiredSegments(
+            long nowMs,
+            long retentionMs
+                                    ) {
+        requireFullyReplicatedLog();
+
+        return leaderLog.deleteExpiredSegments(
+                nowMs,
+                retentionMs
+                                              );
+    }
+
+    public int enforceRetentionBytes(long retentionBytes) {
+        requireFullyReplicatedLog();
+
+        return leaderLog.enforceRetentionBytes(
+                retentionBytes
+                                              );
+    }
+
+    public long logStartOffset() {
+        return leaderLog.logStartOffset();
+    }
+
+    private void requireFullyReplicatedLog() {
+        if (highWatermark() != leaderLeo()) {
+            throw new IllegalStateException(
+                    "Log must be fully replicated before cleanup"
+            );
+        }
     }
 
     public long leaderLeo() {

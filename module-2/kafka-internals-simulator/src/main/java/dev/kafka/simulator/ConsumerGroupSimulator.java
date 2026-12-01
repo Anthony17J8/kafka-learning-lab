@@ -114,7 +114,9 @@ public class ConsumerGroupSimulator {
                 String consumer = sortedConsumers.get(i % sortedConsumers.size());
                 newAssignments.put(partitionId, consumer);
                 if (!consumer.equals(assignmentSnapshot.get(partitionId))) {
-                    newPositions.put(partitionId, committedOffsets.getOrDefault(partitionId, 0L));
+                    long committed = committedOffsets.getOrDefault(partitionId, 0L);
+                    long startOffset = partitions.get(partitionId).logStartOffset();
+                    newPositions.put(partitionId, Math.max(committed, startOffset));
                 } else {
                     newPositions.put(partitionId, positionSnapshot.get(partitionId));
                 }
@@ -144,7 +146,14 @@ public class ConsumerGroupSimulator {
         }
         // - взять текущую position.
         long curPos = position(consumerId, expectedGeneration, partitionId);
+        ReplicatedPartition partition = partitions.get(partitionId);
 
+        long startOffset = partition.logStartOffset();
+
+        if (curPos < startOffset) {
+            curPos = startOffset;
+            positions.put(partitionId, curPos);
+        }
         // - вызвать partition.readVisible(
         //       position, maxRecords
         //   ).
@@ -153,7 +162,6 @@ public class ConsumerGroupSimulator {
         // - если записей нет, position не меняется.
         // - committedOffset НЕ изменять.
         // - вернуть прочитанные записи.
-        ReplicatedPartition partition = partitions.get(partitionId);
         List<SimRecord> records = partition.readVisible(curPos, maxRecords);
         if (!records.isEmpty()) {
             long lastReadOffset = records.getLast().offset();
