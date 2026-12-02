@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -14,8 +15,9 @@ public class ConsumerGroupSimulator {
 
     private final String groupId;
     private final String topic;
+    private final IsolationLevel isolationLevel;
 
-    private final Map<Integer, ReplicatedPartition> partitions;
+    private final Map<Integer, ConsumerReadablePartition> partitions;
 
     private final Set<String> members = new TreeSet<>();
 
@@ -30,8 +32,14 @@ public class ConsumerGroupSimulator {
     public ConsumerGroupSimulator(
             String groupId,
             String topic,
-            Map<Integer, ReplicatedPartition> partitions
+            Map<Integer, ? extends ConsumerReadablePartition> partitions
                                  ) {
+        this(groupId, topic, partitions, IsolationLevel.READ_UNCOMMITTED);
+    }
+
+    public ConsumerGroupSimulator(String groupId, String topic,
+                                  Map<Integer, ? extends ConsumerReadablePartition> partitions,
+                                  IsolationLevel isolationLevel) {
         // - groupId и topic не должны быть blank.
         // - partitions не должен быть null или пустым.
         // - Partition IDs должны быть >= 0.
@@ -41,10 +49,11 @@ public class ConsumerGroupSimulator {
         validateNotEmpty(topic, "topic");
         validateNotNull(partitions, "partitions");
         validatePartitions(partitions);
+        validateNotNull(isolationLevel, "isolationLevel");
         this.groupId = groupId;
         this.topic = topic;
+        this.isolationLevel = isolationLevel;
         this.partitions = Map.copyOf(partitions);
-
     }
 
     public long join(String consumerId) {
@@ -135,38 +144,58 @@ public class ConsumerGroupSimulator {
         }
     }
 
+
     public List<SimRecord> poll(
             String consumerId,
             long expectedGeneration,
             int partitionId,
             int maxRecords) {
-        // - maxRecords > 0.
+        //
+        // 1. Проверить maxRecords > 0.
+        //
         if (maxRecords <= 0) {
             throw new IllegalArgumentException("maxRecords cannot be <= 0");
         }
-        // - взять текущую position.
+        // 2. Получить текущую position,
+        //    используя существующую проверку:
+        //    - generation;
+        //    - membership;
+        //    - ownership.
+        //
         long curPos = position(consumerId, expectedGeneration, partitionId);
-        ReplicatedPartition partition = partitions.get(partitionId);
-
-        long startOffset = partition.logStartOffset();
-
-        if (curPos < startOffset) {
-            curPos = startOffset;
-            positions.put(partitionId, curPos);
+        // 3. Получить ConsumerReadablePartition.
+        //
+        ConsumerReadablePartition partition = partitions.get(partitionId);
+        // 4. Применить earliest reset,
+        //    если position < logStartOffset.
+        //
+        if (curPos < partition.logStartOffset()) {
+            curPos = partition.logStartOffset();
         }
-        // - вызвать partition.readVisible(
-        //       position, maxRecords
-        //   ).
-        // - продвинуть position до:
-        //       lastReturnedOffset + 1.
-        // - если записей нет, position не меняется.
-        // - committedOffset НЕ изменять.
-        // - вернуть прочитанные записи.
-        List<SimRecord> records = partition.readVisible(curPos, maxRecords);
-        if (!records.isEmpty()) {
-            long lastReadOffset = records.getLast().offset();
-            positions.put(partitionId, lastReadOffset + 1);
+        // 5. Получить visibleEndOffset
+        //    для текущего isolationLevel.
+        //
+        long visibleEndOffset = partition.visibleEndOffset(isolationLevel);
+        // 6. Вызвать partition.read().
+        //
+        List<SimRecord> records = partition.read(curPos, maxRecords, isolationLevel);
+        // 7. Вычислить новую position:
+        //
+        //    Если records.size() == maxRecords:
+        //        lastReturnedOffset + 1.
+        //
+        //    Иначе:
+        //        max(currentPosition, visibleEndOffset).
+        //
+        // 8. Сохранить новую position.
+        if (records.size() == maxRecords) {
+            positions.put(partitionId, records.getLast().offset() + 1);
+        } else {
+            positions.put(partitionId, Math.max(curPos, visibleEndOffset));
         }
+        // 9. НЕ изменять committed offset.
+        //
+        // 10. Вернуть records.
         return records;
     }
 
@@ -263,6 +292,29 @@ public class ConsumerGroupSimulator {
         return assignments.get(partitionId);
     }
 
+    public long fetchLag(int partitionId) {
+        ConsumerReadablePartition partition = requirePartition(partitionId);
+        long visibleEndOffset = partition.visibleEndOffset(isolationLevel);
+        String consumerId = assignments.get(partitionId);
+        if (consumerId == null) {
+            throw new IllegalStateException("There is no assignment for partition " + partitionId);
+        }
+        return Math.max(0, visibleEndOffset - position(consumerId, generation, partitionId));
+    }
+
+    public long committedLag(int partitionId) {
+        ConsumerReadablePartition partition = requirePartition(partitionId);
+        long committed = Optional.ofNullable(committedOffset(partitionId))
+                                 .orElse(partition.logStartOffset());
+        long effectiveCommittedOffset = Math.max(committed, partition.logStartOffset());
+        return Math.max(0, partition.visibleEndOffset(isolationLevel) - effectiveCommittedOffset);
+    }
+
+    public long visibilityEndOffset(int partitionId) {
+        ConsumerReadablePartition partition = requirePartition(partitionId);
+        return partition.visibleEndOffset(isolationLevel);
+    }
+
     public long generation() {
         return generation;
     }
@@ -273,6 +325,21 @@ public class ConsumerGroupSimulator {
         }
     }
 
+    private ConsumerReadablePartition requirePartition(
+            int partitionId
+                                                      ) {
+        ConsumerReadablePartition partition =
+                partitions.get(partitionId);
+
+        if (partition == null) {
+            throw new IllegalArgumentException(
+                    "Unknown partition: " + partitionId
+            );
+        }
+
+        return partition;
+    }
+
     private void validateNotEmpty(String str, String label) {
         validateNotNull(str, label);
         if (str.trim().isEmpty()) {
@@ -280,7 +347,7 @@ public class ConsumerGroupSimulator {
         }
     }
 
-    private static void validatePartitions(Map<Integer, ReplicatedPartition> partitions) {
+    private static void validatePartitions(Map<Integer, ? extends ConsumerReadablePartition> partitions) {
         if (partitions.isEmpty()) {
             throw new IllegalArgumentException("partitions cannot be empty");
         }

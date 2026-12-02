@@ -2,7 +2,7 @@ package dev.kafka.simulator;
 
 import java.util.List;
 
-public class ReplicatedPartition {
+public class ReplicatedPartition implements ConsumerReadablePartition {
 
     private final PartitionLog leaderLog;
     private final ReplicaState replicaState;
@@ -19,6 +19,33 @@ public class ReplicatedPartition {
         // HW = 0.
         this.leaderLog = new PartitionLog(partitionId, segmentCapacity, indexIntervalBytes);
         this.replicaState = new ReplicaState(leaderId, replicaIds, minInSyncReplicas);
+    }
+
+    @Override
+    public List<SimRecord> read(
+            long offset,
+            int maxRecords,
+            IsolationLevel isolationLevel) {
+        if (isolationLevel == null) {
+            throw new IllegalArgumentException(
+                    "isolationLevel cannot be null"
+            );
+        }
+
+        return readVisible(offset, maxRecords);
+    }
+
+    @Override
+    public long visibleEndOffset(IsolationLevel isolationLevel) {
+        // Проверить isolationLevel.
+        //
+        if (isolationLevel == null) {
+            throw new IllegalArgumentException("isolationLevel cannot be null");
+        }
+        // Для нетранзакционного журнала
+        // при обоих уровнях изоляции
+        // верхняя граница равна HW.
+        return highWatermark();
     }
 
     public SimRecord appendForAcksAll(long orderId, String eventType) {
@@ -171,6 +198,7 @@ public class ReplicatedPartition {
                                               );
     }
 
+    @Override
     public long logStartOffset() {
         return leaderLog.logStartOffset();
     }

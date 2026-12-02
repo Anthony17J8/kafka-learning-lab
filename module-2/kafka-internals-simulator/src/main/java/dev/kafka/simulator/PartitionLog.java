@@ -25,8 +25,7 @@ public class PartitionLog {
     public PartitionLog(
             int partitionId,
             int segmentCapacity,
-            int indexIntervalBytes
-                       ) {
+            int indexIntervalBytes) {
         if (partitionId < 0
                 || segmentCapacity <= 0
                 || indexIntervalBytes <= 0) {

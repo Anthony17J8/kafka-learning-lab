@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-public class TransactionalPartition {
+public class TransactionalPartition implements ConsumerReadablePartition {
 
     private static final String COMMIT_MARKER =
             "__TX_COMMIT__";
@@ -52,6 +52,29 @@ public class TransactionalPartition {
                 replicaIds,
                 minInSyncReplicas
         );
+    }
+
+    @Override
+    public long visibleEndOffset(IsolationLevel isolationLevel) {
+        // 1. Проверить isolationLevel != null.
+        //
+        if (isolationLevel == null) {
+            throw new IllegalArgumentException("isolationLeve cannot be null");
+        }
+        // 2. READ_UNCOMMITTED:
+        //       вернуть highWatermark().
+        //
+        // 3. READ_COMMITTED:
+        //       вернуть lastStableOffset().
+        return switch (isolationLevel) {
+            case READ_UNCOMMITTED -> highWatermark();
+            case READ_COMMITTED -> lastStableOffset();
+        };
+    }
+
+    @Override
+    public long logStartOffset() {
+        return partition.logStartOffset();
     }
 
     public void beginTransaction(String transactionId) {
@@ -212,6 +235,7 @@ public class TransactionalPartition {
         return lso;
     }
 
+    @Override
     public List<SimRecord> read(long offset,
                                 int maxRecords,
                                 IsolationLevel isolationLevel) {
@@ -221,9 +245,11 @@ public class TransactionalPartition {
             throw new IllegalArgumentException("offset cannot be < 0");
         }
         if (maxRecords <= 0) {
-            throw new IllegalStateException("maxRecords cannot be <= 0");
+            throw new IllegalArgumentException("maxRecords cannot be <= 0");
         }
-        Objects.requireNonNull(isolationLevel, "isolationLevel");
+        if (isolationLevel == null) {
+            throw new IllegalArgumentException("isolationLevel cannot be null");
+        }
         // 2. Взять записи из partition.readVisible().
         //    Для учебной реализации допустимо
         //    запросить все доступные записи,
