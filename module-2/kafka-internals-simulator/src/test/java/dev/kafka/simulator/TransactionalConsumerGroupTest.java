@@ -503,8 +503,9 @@ public class TransactionalConsumerGroupTest {
         partition.appendForAcksAll(101, "C");
         replicateAll(partition);
 
-        ConsumerGroupSimulator consumerGroup = new ConsumerGroupSimulator("test", "order.events", Map.of(0, partition),
-                                                                          IsolationLevel.READ_COMMITTED);
+        ConsumerGroupSimulator consumerGroup = new ConsumerGroupSimulator(
+                "test", "order.events", Map.of(0,
+                                               new ReplicatedPartitionReader(partition)));
 
         long gen = consumerGroup.join("C1");
         List<SimRecord> records = consumerGroup.poll("C1", gen, 0, 3);
@@ -523,9 +524,8 @@ public class TransactionalConsumerGroupTest {
                 () -> new ConsumerGroupSimulator(
                         "payments",
                         "orders.events",
-                        Map.of(0, partition),
-                        null
-                )
+                        Map.of(0, new TransactionalPartitionReader(partition, null)
+                              ))
                     );
     }
 
@@ -585,8 +585,10 @@ public class TransactionalConsumerGroupTest {
         partition.appendForAcksAllAt(101, "D", 1000);
         partition.appendForAcksAllAt(101, "E", 1000);
         replicateAll(partition);
-        ConsumerGroupSimulator consumerGroup = new ConsumerGroupSimulator("test", "test", Map.of(0, partition),
-                                                                          IsolationLevel.READ_COMMITTED);
+        ConsumerGroupSimulator consumerGroup = new ConsumerGroupSimulator(
+                "test", "test",
+                Map.of(0, new ReplicatedPartitionReader(partition))
+        );
 
         long gen = consumerGroup.join("C1");
         consumerGroup.poll("C1", gen, 0, 1);
@@ -654,8 +656,7 @@ public class TransactionalConsumerGroupTest {
         return new ConsumerGroupSimulator(
                 groupId,
                 "orders.events",
-                Map.of(0, partition),
-                isolationLevel);
+                Map.of(0, new TransactionalPartitionReader(partition, isolationLevel)));
     }
 
     private List<Long> offsets(

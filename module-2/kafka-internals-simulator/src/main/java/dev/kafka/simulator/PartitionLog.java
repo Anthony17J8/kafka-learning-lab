@@ -127,7 +127,7 @@ public class PartitionLog {
         // оставить его и завершить очистку.
         int deleted = 0;
         long total = totalSizeBytes();
-        int segSize = segments().size();
+        int segSize = segments.size();
         while (total > retentionBytes && deleted < segSize - 1) {
             LogSegment segDeleted = segments.get(deleted);
             total -= segDeleted.sizeBytes();
@@ -254,10 +254,10 @@ public class PartitionLog {
         //    Учитывать все существующие записи,
         //    включая Tombstones и активный сегмент.
         //
-        Map<Long, Long> compactedOffsets = new HashMap<>();
+        Map<Long, Long> latestOffsets = new HashMap<>();
         for (LogSegment segment : segments) {
             for (SimRecord record : segment.records()) {
-                compactedOffsets.put(record.orderId(), record.offset());
+                latestOffsets.put(record.orderId(), record.offset());
             }
         }
         // 3. Для каждого закрытого сегмента
@@ -275,7 +275,7 @@ public class PartitionLog {
             LogSegment closedSegment = segments.get(i);
             LogSegment compactedSegment = closedSegment.copyKeeping(timedRec -> {
                 SimRecord record = timedRec.record();
-                Long actualOffset = compactedOffsets.get(record.orderId());
+                Long actualOffset = latestOffsets.get(record.orderId());
                 return actualOffset != null
                         && actualOffset.equals(record.offset())
                         && (!record.isTombstone() || nowMs - timedRec.timestampMs() < deleteRetentionMs);

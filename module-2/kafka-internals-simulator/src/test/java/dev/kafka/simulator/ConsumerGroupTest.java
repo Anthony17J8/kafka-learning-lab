@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -19,12 +20,12 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(
+                        replicatedReaders(Map.of(
                                 0, newPartition(0, 0),
                                 1, newPartition(1, 0),
                                 2, newPartition(2, 0),
                                 3, newPartition(3, 0)
-                              )
+                                                ))
                 );
 
         group.join("C1");
@@ -47,7 +48,7 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3))
+                        replicatedReaders(Map.of(0, newPartition(0, 3)))
                 );
 
         long generation = group.join("C1");
@@ -71,7 +72,7 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3))
+                        replicatedReaders(Map.of(0, newPartition(0, 3)))
                 );
 
         group.join("C1");
@@ -120,7 +121,7 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3))
+                        replicatedReaders(Map.of(0, newPartition(0, 3)))
                 );
 
         long oldGeneration = group.join("C1");
@@ -146,9 +147,9 @@ public class ConsumerGroupTest {
 
     @Test
     void shouldMaintainIndependentGroupOffsets() {
-        ReplicatedPartition partition = newPartition(0, 3);
+        ReplicatedPartitionReader partition = new ReplicatedPartitionReader(newPartition(0, 3));
 
-        Map<Integer, ReplicatedPartition> logs =
+        Map<Integer, ReplicatedPartitionReader> logs =
                 Map.of(0, partition);
 
         ConsumerGroupSimulator notifications =
@@ -190,7 +191,7 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, partition)
+                        replicatedReaders(Map.of(0, partition))
                 );
 
         long generation = group.join("C1");
@@ -219,7 +220,7 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3))
+                        replicatedReaders(Map.of(0, newPartition(0, 3)))
                 );
 
         group.join("C1");
@@ -237,8 +238,9 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3),
-                               1, newPartition(1, 3))
+                        replicatedReaders(Map.of(
+                                0, newPartition(0, 3),
+                                1, newPartition(1, 3)))
                 );
 
         group.join("C1");
@@ -255,8 +257,8 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3),
-                               1, newPartition(1, 3))
+                        replicatedReaders(Map.of(0, newPartition(0, 3),
+                                                 1, newPartition(1, 3)))
                 );
 
         group.join("C1");
@@ -270,9 +272,9 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3),
-                               1, newPartition(1, 3)
-                              )
+                        replicatedReaders(Map.of(
+                                0, newPartition(0, 3),
+                                1, newPartition(1, 3)))
                 );
 
         group.join("C1");
@@ -287,9 +289,9 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3),
-                               1, newPartition(1, 3)
-                              )
+                        replicatedReaders(Map.of(0, newPartition(0, 3),
+                                                 1, newPartition(1, 3)
+                                                ))
                 );
 
         group.join("C1");
@@ -307,9 +309,9 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 3),
-                               1, newPartition(1, 3)
-                              )
+                        replicatedReaders(Map.of(0, newPartition(0, 3),
+                                                 1, newPartition(1, 3)
+                                                ))
                 );
 
         group.join("C1");
@@ -325,7 +327,7 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 5))
+                        replicatedReaders(Map.of(0, newPartition(0, 5)))
                 );
 
         long generation = group.join("C1");
@@ -345,10 +347,10 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(
+                        replicatedReaders(Map.of(
                                 2, newPartition(2, 3),
                                 5, newPartition(5, 3)
-                              )
+                                                ))
                 );
 
         group.join("C1");
@@ -377,7 +379,7 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 0))
+                        replicatedReaders(Map.of(0, newPartition(0, 0)))
                 );
 
         group.join("C1");
@@ -392,7 +394,7 @@ public class ConsumerGroupTest {
                 new ConsumerGroupSimulator(
                         "notifications",
                         "orders.events",
-                        Map.of(0, newPartition(0, 0))
+                        Map.of(0, new ReplicatedPartitionReader(newPartition(0, 0)))
                 );
 
         assertThrows(
@@ -428,4 +430,14 @@ public class ConsumerGroupTest {
 
         return partition;
     }
+
+    private Map<Integer, ConsumerReadablePartition> replicatedReaders(
+            Map<Integer, ReplicatedPartition> partitions
+                                                                     ) {
+        return partitions.entrySet()
+                         .stream()
+                         .collect(Collectors.toMap(Map.Entry::getKey,
+                                                   entry -> new ReplicatedPartitionReader(entry.getValue())));
+    }
+
 }

@@ -244,7 +244,7 @@ public class CompactionTest {
                 new ConsumerGroupSimulator(
                         "state-consumers",
                         "orders.state",
-                        Map.of(0, partition)
+                        Map.of(0, new ReplicatedPartitionReader(partition))
                 );
 
         long generation = group.join("C1");
@@ -453,7 +453,7 @@ public class CompactionTest {
                 );
         ConsumerGroupSimulator group = new ConsumerGroupSimulator("1",
                                                                   "order.events",
-                                                                  Map.of(0, partition));
+                                                                  Map.of(0, new ReplicatedPartitionReader(partition)));
         partition.appendForAcksAllAt(101, "A", 1000);
         partition.appendForAcksAllAt(102, "B", 1000);
         partition.appendForAcksAllAt(102, "C", 2000);

@@ -1,8 +1,9 @@
 package dev.kafka.simulator;
 
 import java.util.List;
+import java.util.function.Supplier;
 
-public class ReplicatedPartition implements ConsumerReadablePartition {
+public class ReplicatedPartition {
 
     private final PartitionLog leaderLog;
     private final ReplicaState replicaState;
@@ -21,79 +22,37 @@ public class ReplicatedPartition implements ConsumerReadablePartition {
         this.replicaState = new ReplicaState(leaderId, replicaIds, minInSyncReplicas);
     }
 
-    @Override
-    public List<SimRecord> read(
-            long offset,
-            int maxRecords,
-            IsolationLevel isolationLevel) {
-        if (isolationLevel == null) {
-            throw new IllegalArgumentException(
-                    "isolationLevel cannot be null"
+    private SimRecord appendWithReplication(
+            Supplier<SimRecord> appendOperation
+                                           ) {
+        if (!replicaState.hasMinIsr()) {
+            throw new IllegalStateException(
+                    "ISR less than minInSyncReplicas"
             );
         }
 
-        return readVisible(offset, maxRecords);
-    }
+        SimRecord record = appendOperation.get();
 
-    @Override
-    public long visibleEndOffset(IsolationLevel isolationLevel) {
-        // Проверить isolationLevel.
-        //
-        if (isolationLevel == null) {
-            throw new IllegalArgumentException("isolationLevel cannot be null");
-        }
-        // Для нетранзакционного журнала
-        // при обоих уровнях изоляции
-        // верхняя граница равна HW.
-        return highWatermark();
+        replicaState.onLeaderAppend(leaderLog.nextOffset());
+
+        return record;
     }
 
     public SimRecord appendForAcksAll(long orderId, String eventType) {
-        // Если ISR меньше minInSyncReplicas:
-        //   отклонить запись.
-        if (!replicaState.hasMinIsr()) {
-            throw new IllegalStateException("ISR less than minInSyncReplicas value");
-        }
-        //
-        // Добавить запись в leaderLog.
-        //
-        SimRecord record = leaderLog.append(orderId, eventType);
-
-        // Сообщить ReplicaState о новом LEO:
-        // leaderLog.nextOffset().
-        //
-        replicaState.onLeaderAppend(leaderLog.nextOffset());
-        // Вернуть SimRecord.
-        //
-        // ВАЖНО:
-        // Возвращённый SimRecord означает
-        // "запись добавлена лидером",
-        // но ещё НЕ "acks=all подтверждён".
-        return record;
+        return appendWithReplication(() -> leaderLog.append(orderId, eventType));
     }
 
     public SimRecord appendForAcksAllAt(
             long orderId,
             String eventType,
             long timestampMs) {
-        if (!replicaState.hasMinIsr()) {
-            throw new IllegalStateException("ISR less than minInSyncReplicas value");
-        }
-        SimRecord record = leaderLog.appendAt(orderId, eventType, timestampMs);
-        replicaState.onLeaderAppend(leaderLog.nextOffset());
-        return record;
-
+        return appendWithReplication(() -> leaderLog.appendAt(orderId, eventType, timestampMs));
     }
 
     public SimRecord appendTombstoneForAcksAllAt(
             long orderId,
             long timestampMs) {
-        if (!replicaState.hasMinIsr()) {
-            throw new IllegalStateException("ISR less than minInSyncReplicas value");
-        }
-        SimRecord record = leaderLog.appendTombstoneAt(orderId, timestampMs);
-        replicaState.onLeaderAppend(leaderLog.nextOffset());
-        return record;
+        return appendWithReplication(() -> leaderLog.appendTombstoneAt(orderId, timestampMs));
     }
 
     public void replicateTo(
@@ -198,7 +157,6 @@ public class ReplicatedPartition implements ConsumerReadablePartition {
                                               );
     }
 
-    @Override
     public long logStartOffset() {
         return leaderLog.logStartOffset();
     }

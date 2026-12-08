@@ -31,8 +31,8 @@ public class EndToEndIntegrationTest {
         ProcessingStore store = new ProcessingStore();
 
         ConsumerGroupSimulator group = newGroup(
-                Map.of(0, partition),
-                IsolationLevel.READ_COMMITTED);
+                Map.of(0, new ReplicatedPartitionReader(partition))
+                                               );
 
         long gen1 = group.join("C1");
 
@@ -92,8 +92,8 @@ public class EndToEndIntegrationTest {
         ProcessingStore store = new ProcessingStore();
 
         ConsumerGroupSimulator group = newGroup(
-                Map.of(0, partition),
-                IsolationLevel.READ_COMMITTED);
+                Map.of(0, new ReplicatedPartitionReader(partition))
+                                               );
 
         long gen1 = group.join("C1");
 
@@ -162,8 +162,8 @@ public class EndToEndIntegrationTest {
         ProcessingStore store = new ProcessingStore();
 
         ConsumerGroupSimulator group = newGroup(
-                Map.of(0, partition),
-                IsolationLevel.READ_COMMITTED);
+                Map.of(0, new ReplicatedPartitionReader(partition))
+                                               );
 
         long gen1 = group.join("C1");
 
@@ -305,7 +305,8 @@ public class EndToEndIntegrationTest {
         replicateAll(partition);
 
         assertTransactionInvariants(partition);
-        ConsumerGroupSimulator group = newGroup(Map.of(0, partition), IsolationLevel.READ_COMMITTED);
+        ConsumerGroupSimulator group = newGroup(
+                Map.of(0, new TransactionalPartitionReader(partition, IsolationLevel.READ_COMMITTED)));
         long gen = group.join("C1");
         List<SimRecord> records = group.poll("C1", gen, 0, 10);
         assertEquals(1, records.size());
@@ -393,9 +394,9 @@ public class EndToEndIntegrationTest {
         assertTransactionInvariants(partition1);
 
         ConsumerGroupSimulator group = newGroup(
-                Map.of(0, partition0, 1, partition1),
-                IsolationLevel.READ_COMMITTED
-                                               );
+                Map.of(0, new TransactionalPartitionReader(partition0, IsolationLevel.READ_COMMITTED),
+                       1, new TransactionalPartitionReader(partition1, IsolationLevel.READ_COMMITTED)
+                      ));
 
         long gen = group.join("C1");
 
@@ -446,7 +447,7 @@ public class EndToEndIntegrationTest {
 
         assertReplicationInvariants(partition);
 
-        ConsumerGroupSimulator group = newGroup(Map.of(0, partition), IsolationLevel.READ_COMMITTED);
+        ConsumerGroupSimulator group = newGroup(Map.of(0, new ReplicatedPartitionReader(partition)));
         long gen = group.join("C1");
         List<SimRecord> records = group.poll("C1", gen, 0, 1);
         assertEquals(1, records.size());
@@ -517,8 +518,7 @@ public class EndToEndIntegrationTest {
         ConsumerGroupSimulator group = new ConsumerGroupSimulator(
                 "returning-consumers",
                 "orders.state",
-                Map.of(0, partition),
-                IsolationLevel.READ_COMMITTED
+                Map.of(0, new ReplicatedPartitionReader(partition))
         );
         long gen = group.join("C1");
         List<SimRecord> records = group.poll("C1", gen, 0, 2);
@@ -562,8 +562,7 @@ public class EndToEndIntegrationTest {
         ConsumerGroupSimulator newGroup = new ConsumerGroupSimulator(
                 "fresh-consumers",
                 "orders.state",
-                Map.of(0, partition),
-                IsolationLevel.READ_COMMITTED
+                Map.of(0, new ReplicatedPartitionReader(partition))
         );
 
         long genG2 = newGroup.join("C1");
@@ -609,8 +608,8 @@ public class EndToEndIntegrationTest {
         ConsumerGroupSimulator group = new ConsumerGroupSimulator(
                 "returning-consumers",
                 "orders.state",
-                Map.of(0, partition),
-                IsolationLevel.READ_COMMITTED
+                Map.of(0, new ReplicatedPartitionReader(partition))
+
         );
         long gen = group.join("C1");
         List<SimRecord> records = group.poll("C1", gen, 0, 2);
@@ -668,8 +667,7 @@ public class EndToEndIntegrationTest {
         ConsumerGroupSimulator newGroup = new ConsumerGroupSimulator(
                 "fresh-consumers",
                 "orders.state",
-                Map.of(0, partition),
-                IsolationLevel.READ_COMMITTED
+                Map.of(0, new ReplicatedPartitionReader(partition))
         );
 
         long genG2 = newGroup.join("C1");
@@ -745,14 +743,12 @@ public class EndToEndIntegrationTest {
     }
 
     private ConsumerGroupSimulator newGroup(
-            Map<Integer, ? extends ConsumerReadablePartition> partitions,
-            IsolationLevel isolationLevel
+            Map<Integer, ? extends ConsumerReadablePartition> readers
                                            ) {
         return new ConsumerGroupSimulator(
                 "test-group",
                 TOPIC,
-                partitions,
-                isolationLevel
+                readers
         );
     }
 

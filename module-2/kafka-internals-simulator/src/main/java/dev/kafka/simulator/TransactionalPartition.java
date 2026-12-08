@@ -1,19 +1,22 @@
 package dev.kafka.simulator;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
-public class TransactionalPartition implements ConsumerReadablePartition {
+public class TransactionalPartition {
 
     private static final String COMMIT_MARKER =
             "__TX_COMMIT__";
 
     private static final String ABORT_MARKER =
             "__TX_ABORT__";
+
+    private static final int READ_BATCH_SIZE = 64;
 
     private final ReplicatedPartition partition;
 
@@ -54,7 +57,6 @@ public class TransactionalPartition implements ConsumerReadablePartition {
         );
     }
 
-    @Override
     public long visibleEndOffset(IsolationLevel isolationLevel) {
         // 1. Проверить isolationLevel != null.
         //
@@ -72,7 +74,6 @@ public class TransactionalPartition implements ConsumerReadablePartition {
         };
     }
 
-    @Override
     public long logStartOffset() {
         return partition.logStartOffset();
     }
@@ -182,16 +183,6 @@ public class TransactionalPartition implements ConsumerReadablePartition {
     }
 
     private void refreshTransactions() {
-        // Для каждой транзакции:
-        //
-        // Если COMMITTING и HW > markerOffset:
-        //     статус = COMMITTED.
-        //
-        // Если ABORTING и HW > markerOffset:
-        //     статус = ABORTED.
-        //
-        // Если HW <= markerOffset:
-        //     не менять статус.
         for (TransactionState txState : transactions.values()) {
             if (txState.status == TransactionStatus.COMMITTING && highWatermark() > txState.markerOffset) {
                 txState.status = TransactionStatus.COMMITTED;
@@ -221,11 +212,6 @@ public class TransactionalPartition implements ConsumerReadablePartition {
     }
 
     public long lastStableOffset() {
-        // 1. Начальное значение = HW.
-        // 2. Найти минимальный firstOffset среди
-        //    транзакций OPEN/COMMITTING/ABORTING,
-        //    для которых firstOffset != null.
-        // 3. Вернуть минимум найденного и HW.
         long lso = partition.highWatermark();
         for (TransactionState txState : transactions.values()) {
             if (txState.firstOffset != null && isOpenTx(txState)) {
@@ -235,12 +221,11 @@ public class TransactionalPartition implements ConsumerReadablePartition {
         return lso;
     }
 
-    @Override
-    public List<SimRecord> read(long offset,
-                                int maxRecords,
-                                IsolationLevel isolationLevel) {
-        // 1. Проверить аргументы.
-        //
+    public List<SimRecord> read(
+            long offset,
+            int maxRecords,
+            IsolationLevel isolationLevel
+                               ) {
         if (offset < 0) {
             throw new IllegalArgumentException("offset cannot be < 0");
         }
@@ -250,55 +235,62 @@ public class TransactionalPartition implements ConsumerReadablePartition {
         if (isolationLevel == null) {
             throw new IllegalArgumentException("isolationLevel cannot be null");
         }
-        // 2. Взять записи из partition.readVisible().
-        //    Для учебной реализации допустимо
-        //    запросить все доступные записи,
-        //    а затем применить фильтры.
-        //
-        // 3. В обоих режимах пропустить
-        //    controlOffsets.
-        //
-        List<SimRecord> bsnRecords = partition.readVisible(offset, Integer.MAX_VALUE)
-                                              .stream()
-                                              .filter(rec -> !controlOffsets.contains(rec.offset()))
-                                              .toList();
-
-        // 4. READ_UNCOMMITTED:
-        //    возвращать все пользовательские
-        //    записи ниже HW.
-        //
-        // 5. READ_COMMITTED:
-        //    - только offset < LSO;
-        //    - обычные записи оставить;
-        //    - транзакционные записи оставить,
-        //      только если статус COMMITTED;
-        //    - ABORTED пропустить.
-        //
-        // 6. Применять maxRecords ПОСЛЕ
-        //    фильтрации.
-        //
-        // 7. Не изменять физический журнал.
-        if (isolationLevel == IsolationLevel.READ_UNCOMMITTED) {
-            return bsnRecords.stream()
-                             .filter(rec -> rec.offset() < highWatermark())
-                             .limit(maxRecords)
-                             .toList();
-        } else {
-            long lso = lastStableOffset();
-            return bsnRecords.stream()
-                             .filter(rec -> rec.offset() < lso)
-                             .filter(rec -> {
-                                 String txId = transactionByOffset.get(rec.offset());
-                                 if (txId == null) {
-                                     return true;
-                                 } else {
-                                     TransactionState state = transactions.get(txId);
-                                     return state.status == TransactionStatus.COMMITTED;
-                                 }
-                             })
-                             .limit(maxRecords)
-                             .toList();
+        if (offset < logStartOffset()) {
+            throw new OffsetOutOfRangeException(
+                    "Requested offset " + offset
+                            + " is below logStartOffset "
+                            + logStartOffset()
+            );
         }
+        long visibleEndOffset = visibleEndOffset(isolationLevel);
+
+        List<SimRecord> result = new ArrayList<>();
+        long cursor = offset;
+
+        while (cursor < visibleEndOffset && result.size() < maxRecords) {
+
+            List<SimRecord> batch = partition.readVisible(
+                    cursor,
+                    READ_BATCH_SIZE
+                                                         );
+
+            if (batch.isEmpty()) {
+                break;
+            }
+
+            for (SimRecord rec : batch) {
+
+                if (rec.offset() >= visibleEndOffset) {
+                    return Collections.unmodifiableList(result);
+                }
+
+                cursor = rec.offset() + 1;
+
+                if (isUserRecordVisible(rec, isolationLevel)) {
+                    result.add(rec);
+                }
+                if (result.size() == maxRecords) {
+                    break;
+                }
+            }
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    /**
+     * Метод проверяет только принадлежность записи к служебным маркерам и статус транзакции.
+     */
+    private boolean isUserRecordVisible(
+            SimRecord record,
+            IsolationLevel isolationLevel) {
+        if (controlOffsets.contains(record.offset())) {
+            return false;
+        }
+        if (IsolationLevel.READ_UNCOMMITTED == isolationLevel) {
+            return true;
+        }
+        String tx = transactionByOffset.get(record.offset());
+        return tx == null || transactionStatus(tx) == TransactionStatus.COMMITTED;
     }
 
     public TransactionStatus transactionStatus(String transactionId) {

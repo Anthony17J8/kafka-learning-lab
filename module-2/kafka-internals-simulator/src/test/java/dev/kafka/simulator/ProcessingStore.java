@@ -16,10 +16,7 @@ public final class ProcessingStore {
         //
         // Увеличить значение effectsByOrder
         // для record.orderId() на единицу.
-        Integer newVal = effectsByOrder.computeIfPresent(record.orderId(), (key, val) -> val + 1);
-        if (newVal == null) {
-            effectsByOrder.put(record.orderId(), 1);
-        }
+        effectsByOrder.merge(record.orderId(), 1, Integer::sum);
     }
 
     public boolean processOnce(
@@ -44,11 +41,10 @@ public final class ProcessingStore {
         // не происходит внутри этого метода.
         if (processedRecords.contains(recordId)) {
             return false;
-        } else {
-            process(record);
-            processedRecords.add(recordId);
-            return true;
         }
+        process(record);
+        processedRecords.add(recordId);
+        return true;
     }
 
     public int effectCount(long orderId) {
