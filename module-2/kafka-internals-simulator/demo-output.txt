@@ -1,0 +1,188 @@
+
+=== storage | Partitioning & Segmented Log ===
+Partition 0 | LEO=2 | segments=1
+  Segment base=0 | records=2 | bytes=59
+    offset=0 key=102 value=CREATED
+    offset=1 key=102 value=PAID
+Partition 1 | LEO=2 | segments=1
+  Segment base=0 | records=2 | bytes=59
+    offset=0 key=103 value=CREATED
+    offset=1 key=103 value=PAID
+Partition 2 | LEO=3 | segments=2
+  Segment base=0 | records=2 | bytes=59
+    offset=0 key=101 value=CREATED
+    offset=1 key=101 value=PAID
+  Segment base=2 | records=1 | bytes=33
+    offset=2 key=101 value=COMPLETED
+Sparse Offset Index
+  relativeOffset=0 bytePosition=0
+  relativeOffset=2 bytePosition=50
+  relativeOffset=4 bytePosition=100
+
+Requested offset=3, maxRecords=2
+Returned offsets=[3, 4]
+Scanned records=3
+
+=== replication | Replication & ISR ===
+Replication factor: 3
+Min in sync replicas: 2
+Producer acknowledgement: acks=all
+Leader: B1
+Followers: B2, B3
+Step 1: Initialize partition
+Replica LEOs: B1=0, B2=0, B3=0
+HW=0 | ISR size=3
+Visible offsets: []
+The partition is empty
+Step 2: Append records A and B to the leader
+Replica LEOs: B1=2, B2=0, B3=0
+HW=0 | ISR size=3
+Visible offsets: []
+Records exist on the leader but are not yet visible to consumers.
+Step 3: Replicate records to B2
+Replica LEOs: B1=2, B2=2, B3=0
+HW=0 | ISR size=3
+Visible offsets: []
+B3 is still in ISR and has not replicated the records.
+Step 4: Remove lagging replica B3 from ISR
+Replica LEOs: B1=2, B2=2, B3=0
+HW=2 | ISR size=2
+Visible offsets: [0, 1]
+All remaining in-sync replicas have caught up. HW advances
+Step 5: Remove replica B2 from ISR
+Replica LEOs: B1=2, B2=2, B3=0
+HW=2 | ISR size=1
+Visible offsets: [0, 1]
+ISR size is below the required minimum. Existing records remain readable.
+Step 6: Attempt to append record C (orderId=103)
+Replica LEOs: B1=2, B2=2, B3=0
+HW=2 | ISR size=1
+Visible offsets: [0, 1]
+Append rejected: ISR less than minInSyncReplicas
+Step 7: Restore replica B2 to ISR
+Replica LEOs: B1=2, B2=2, B3=0
+HW=2 | ISR size=2
+Visible offsets: [0, 1]
+The minimum ISR requirement is satisfied. Writes are allowed again.
+Step 8: Retry append: record C (orderId=103)
+Replica LEOs: B1=3, B2=2, B3=0
+HW=2 | ISR size=2
+Visible offsets: [0, 1]
+Acknowledgement ready for record [key=103, value=C, offset=2]: false
+B2 has not replicated record C yet.
+Step 9: Replicate record C to B2
+Replica LEOs: B1=3, B2=3, B3=0
+HW=3 | ISR size=2
+Visible offsets: [0, 1, 2]
+Acknowledgement ready for record [key=103, value=C, offset=2]: true
+Record C is now visible to consumers
+
+
+=== transactions | Transaction Visibility ===
+Transaction status T1=OPEN
+     leo=3         hw=3      lso=1
+READ COMMITTED   [0]
+READ UNCOMMITTED [0, 1, 2]
+
+Transaction status T1=COMMITTING
+     leo=4         hw=3      lso=1
+READ COMMITTED   [0]
+READ UNCOMMITTED [0, 1, 2]
+
+Transaction status T1=COMMITTED
+     leo=4         hw=4      lso=4
+READ COMMITTED   [0, 1, 2]
+READ UNCOMMITTED [0, 1, 2]
+
+Transaction status T2=ABORTED
+     leo=7         hw=7      lso=7
+READ COMMITTED   [0, 1, 2, 6]
+READ UNCOMMITTED [0, 1, 2, 4, 6]
+
+Aborted transactional records are hidden from READ_COMMITTED consumers.
+Control markers are hidden in both modes.
+
+
+=== consumers | Consumer Groups & Rebalance ===
+C1 assignment=[0, 1, 2, 3]
+C1 received offsets=[0, 1]
+C1 position=2
+Committed offset=1
+C2 joined. Generation=2
+C1 assignment=[0, 2]
+C2 assignment=[1, 3]
+Stale generation poll: REJECTED
+Stale generation commit: REJECTED
+C1 failed. Generation=3
+C2 assignment=[0, 1, 2, 3]
+Recovered position=1
+Redelivered offsets=[1, 2]
+Position=3Committed offset=1
+
+
+=== delivery | Delivery Semantics & Idempotency ===
+AT_LEAST_ONCE
+  Deliveries=2, Business Effects=2
+IDEMPOTENT
+  Deliveries=2, Business Effects=1
+AT_MOST_ONCE
+  Deliveries=1, Business Effects=0
+
+
+=== retention | Retention & Offset Reset ===
+Before retention
+  Log start=0
+  Committed offset=1
+  HW=5
+Deleted segments=2
+After retention
+
+  Log start=4
+  HW=5
+  LEO=5
+Recovered position=4
+Received offsets=[4]
+
+Processed order IDs=[101, 105]
+Missed order IDs=[102, 103, 104]
+
+Fetch lag=0
+Committed lag=0
+
+WARNING:
+Zero lag does not guarantee that all historical records have been processed.
+
+
+=== compaction | Compaction & Materialized View ===
+--- Tombstone retained ---
+Initial state={101=CREATED, 102=CREATED}
+Before compaction: [0, 1, 2, 3, 4]
+Removed records=2
+Remaining offsets=[2, 3, 4]
+Returning state={101=PAID, 103=CREATED}
+Fresh state={101=PAID, 103=CREATED}
+States equal=true
+Returning committed lag=0
+
+--- Tombstone expired ---
+Initial state={101=CREATED, 102=CREATED}
+Before compaction: [0, 1, 2, 3, 4]
+Removed records=3
+Remaining offsets=[2, 4]
+Returning state={101=PAID, 102=CREATED, 103=CREATED}
+Fresh state={101=PAID, 103=CREATED}
+States equal=false
+Returning committed lag=0
+Observation:
+The returning consumer missed the expired tombstone.
+
+--- Full state rebuild ---
+Replayed offsets=[2, 4]
+Rebuilt state={101=PAID, 103=CREATED}
+States equal after rebuild=true
+Observation:
+The returning consumer missed the expired tombstone.
+Its local state contains a deleted order.
+Conclusion:
+Zero consumer lag does not guarantee consistent materialized state.
+
